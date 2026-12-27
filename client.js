@@ -22,6 +22,24 @@ window.__ModuleLoader__.load({
           pluginTag: '插件',
           slashTag: '命令',
           skillTag: '技能',
+          contentTag: '内容',
+          workspaceTag: '工作区',
+          auxiliaryTag: '辅助模型',
+          auxiliaryPrefix: '辅助模型 · ',
+          auxiliaryShared: '辅助模型 · 共用默认',
+          auxiliarySharedHint: '打开 设置 → 模型',
+          auxiliaryTaskHint: '按任务设置模型与推理等级',
+          workspaceHint: '回车在此工作区新建会话',
+          searching: '搜索中…',
+          indexing: '索引构建中…',
+          resultsMore: '{n}+ 条结果',
+          defaultWorkspace: '默认工作区',
+          fieldTitle: '标题',
+          fieldPrompt: '提问',
+          fieldResponse: '回答',
+          fieldThinking: '思考',
+          fieldToolCall: '工具调用',
+          fieldToolResult: '工具结果',
           newSession: '新建会话',
           pluginsPage: '打开插件页',
           hintNavigate: '↑↓ 选择',
@@ -43,6 +61,24 @@ window.__ModuleLoader__.load({
           pluginTag: 'plugin',
           slashTag: 'command',
           skillTag: 'skill',
+          contentTag: 'content',
+          workspaceTag: 'workspace',
+          auxiliaryTag: 'auxiliary',
+          auxiliaryPrefix: 'Auxiliary model · ',
+          auxiliaryShared: 'Auxiliary model · shared default',
+          auxiliarySharedHint: 'Open Settings → Models',
+          auxiliaryTaskHint: 'Choose a model and reasoning effort for this task',
+          workspaceHint: 'Enter to start a session in this workspace',
+          searching: 'Searching…',
+          indexing: 'Building index…',
+          resultsMore: '{n}+ results',
+          defaultWorkspace: 'Default workspace',
+          fieldTitle: 'title',
+          fieldPrompt: 'prompt',
+          fieldResponse: 'response',
+          fieldThinking: 'thinking',
+          fieldToolCall: 'tool call',
+          fieldToolResult: 'tool result',
           newSession: 'New session',
           pluginsPage: 'Open the plugins page',
           hintNavigate: '↑↓ select',
@@ -65,9 +101,73 @@ window.__ModuleLoader__.load({
           return TEXT.slashTag
         case 'skill':
           return TEXT.skillTag
+        case 'content':
+          return TEXT.contentTag
+        case 'workspace':
+          return TEXT.workspaceTag
+        case 'auxiliary':
+          return TEXT.auxiliaryTag
         default:
           return TEXT.actionTag
       }
+    }
+
+    function fieldLabel(field) {
+      switch (field) {
+        case 'title':
+          return TEXT.fieldTitle
+        case 'prompt':
+          return TEXT.fieldPrompt
+        case 'response':
+          return TEXT.fieldResponse
+        case 'thinking':
+          return TEXT.fieldThinking
+        case 'tool-call':
+          return TEXT.fieldToolCall
+        case 'tool-result':
+          return TEXT.fieldToolResult
+        default:
+          return String(field || '')
+      }
+    }
+
+    function resolveLocalized(value) {
+      if (typeof value === 'string') return value
+      if (!value || typeof value !== 'object') return ''
+      let language = ''
+      try {
+        language = String(navigator.language || '').toLowerCase().split('-')[0]
+      } catch {
+        language = ''
+      }
+      if (language && typeof value[language] === 'string') return value[language]
+      if (typeof value.en === 'string') return value.en
+      for (const key of Object.keys(value)) {
+        if (typeof value[key] === 'string') return value[key]
+      }
+      return ''
+    }
+
+    function highlightParts(text, highlights) {
+      const source = String(text || '')
+      const spans = []
+      for (const span of Array.isArray(highlights) ? highlights : []) {
+        if (!span) continue
+        const start = Math.max(0, Math.min(source.length, Number(span.start) || 0))
+        const end = Math.max(start, Math.min(source.length, Number(span.end) || 0))
+        if (end > start) spans.push({ start, end })
+      }
+      spans.sort((a, b) => a.start - b.start || a.end - b.end)
+      const parts = []
+      let cursor = 0
+      for (const span of spans) {
+        if (span.start < cursor) continue
+        if (span.start > cursor) parts.push({ text: source.slice(cursor, span.start), mark: false })
+        parts.push({ text: source.slice(span.start, span.end), mark: true })
+        cursor = span.end
+      }
+      if (cursor < source.length) parts.push({ text: source.slice(cursor), mark: false })
+      return parts
     }
 
     const IS_MAC = (() => {
@@ -84,7 +184,7 @@ window.__ModuleLoader__.load({
     function score(query, item) {
       const q = String(query || '').trim().toLowerCase()
       if (q === '') return 1
-      const title = String(item.title || '').toLowerCase()
+      const title = String(item.scoreTitle || item.title || '').toLowerCase()
       const extra = String(item.secondary || '').toLowerCase() + ' ' + String(item.keywords || '').toLowerCase()
       if (title.startsWith(q)) return 120
       if (title.includes(q)) return 100 - Math.min(20, title.indexOf(q))
@@ -147,12 +247,20 @@ window.__ModuleLoader__.load({
     }
 
     function createStore(ctx) {
-      let state = { open: false, query: '', index: 0, rows: [] }
+      let state = { open: false, query: '', index: 0, rows: [], searching: false, indexing: false, more: false }
       let models = []
       let plugins = null
       let slashCommands = []
       let skills = []
       let loading = false
+      let contentHits = []
+      let searchLoading = false
+      let searchIndexing = false
+      let searchMore = false
+      let searchTimer = null
+      let searchController = null
+      let searchGeneration = 0
+      let searchRetryDelay = 2000
       const listeners = new Set()
       let lastFocus = null
       let closing = false
@@ -166,6 +274,54 @@ window.__ModuleLoader__.load({
         return () => listeners.delete(listener)
       }
 
+      function workspaceState() {
+        try {
+          const service = ctx.get ? ctx.get('workspaces') : undefined
+          if (!service || !service.list || typeof service.list.getSnapshot !== 'function') {
+            return { items: [], foldersByWorkspace: new Map(), bySession: new Map(), archivedSessionIds: new Set() }
+          }
+          const snapshot = service.list.getSnapshot() || {}
+          const items = Array.isArray(snapshot.items) ? snapshot.items : []
+          const archivedSessionIds = new Set(
+            Array.isArray(snapshot.archivedSessionIds) ? snapshot.archivedSessionIds : [],
+          )
+          const environments =
+            service.environments && typeof service.environments.getSnapshot === 'function'
+              ? service.environments.getSnapshot() || []
+              : []
+          const envById = new Map()
+          for (const environment of environments) {
+            if (environment && environment.environmentId !== undefined) envById.set(environment.environmentId, environment)
+          }
+          const foldersByWorkspace = new Map()
+          const bySession = new Map()
+          for (const workspace of items) {
+            if (!workspace || workspace.workspaceId === undefined) continue
+            const environment = envById.get(workspace.defaultEnvironmentId)
+            const folders = []
+            if (environment && Array.isArray(environment.resources)) {
+              for (const resource of environment.resources) {
+                if (resource && resource.kind === 'dir' && typeof resource.path === 'string' && resource.path) {
+                  folders.push(resource.path)
+                }
+              }
+            }
+            if (folders.length === 0 && typeof workspace.path === 'string' && workspace.path) folders.push(workspace.path)
+            foldersByWorkspace.set(workspace.workspaceId, folders)
+            if (Array.isArray(workspace.sessionIds)) {
+              for (const sessionId of workspace.sessionIds) {
+                if (typeof sessionId === 'string' && !bySession.has(sessionId)) {
+                  bySession.set(sessionId, { workspace, folders })
+                }
+              }
+            }
+          }
+          return { items, foldersByWorkspace, bySession, archivedSessionIds }
+        } catch {
+          return { items: [], foldersByWorkspace: new Map(), bySession: new Map(), archivedSessionIds: new Set() }
+        }
+      }
+
       function sessionItems() {
         let snap
         try {
@@ -174,21 +330,192 @@ window.__ModuleLoader__.load({
           return []
         }
         const byId = snap && snap.byId ? snap.byId : {}
+        const workspaceInfo = workspaceState()
         const items = []
         for (const id of Object.keys(byId)) {
           const row = byId[id]
           if (!row || row.blank) continue
+          if (workspaceInfo.archivedSessionIds.has(id)) continue
+          const owner = workspaceInfo.bySession.get(id)
+          const workspaceTitle = owner ? displayWorkspaceTitle(owner.workspace) : ''
+          const workspaceFolders = owner ? owner.folders.join(' ') : ''
           items.push({
             kind: 'session',
             id,
+            sessionId: id,
             title: String(row.title || '').trim() || id.slice(0, 8),
             secondary: String(row.cwd || ''),
-            keywords: '',
+            keywords: (workspaceTitle + ' ' + workspaceFolders).trim(),
             updatedAt: Number(row.updatedAt) || 0,
             run: () => ctx.uiWorkspace.openSession(id),
           })
         }
         items.sort((a, b) => b.updatedAt - a.updatedAt)
+        return items
+      }
+
+      function workspaceItems() {
+        const workspaceInfo = workspaceState()
+        const items = []
+        for (const workspace of workspaceInfo.items) {
+          if (!workspace || workspace.workspaceId === undefined) continue
+          const folders = workspaceInfo.foldersByWorkspace.get(workspace.workspaceId) || []
+          const title = displayWorkspaceTitle(workspace)
+          items.push({
+            kind: 'workspace',
+            id: 'workspace:' + workspace.workspaceId,
+            workspaceId: workspace.workspaceId,
+            title,
+            secondary: [folders.join('  ·  '), TEXT.workspaceHint].filter(Boolean).join('  ·  '),
+            keywords: '工作区 workspace 项目 project ' + folders.join(' ') + ' ' + title,
+            updatedAt: Date.parse(workspace.updatedAt) || 0,
+            run: () => {
+              if (typeof ctx.uiWorkspace.openWorkspace === 'function') {
+                return ctx.uiWorkspace.openWorkspace(workspace.workspaceId)
+              }
+              if (typeof ctx.uiWorkspace.startSession === 'function') {
+                return ctx.uiWorkspace.startSession(workspace.workspaceId)
+              }
+              return undefined
+            },
+          })
+        }
+        items.sort((a, b) => b.updatedAt - a.updatedAt)
+        return items
+      }
+
+      function displayWorkspaceTitle(workspace) {
+        const raw = String((workspace && workspace.title) || '').trim()
+        if (raw === 'default-workspace') return TEXT.defaultWorkspace
+        if (raw !== '') return raw
+        return String((workspace && workspace.path) || '') || String((workspace && workspace.workspaceId) || '')
+      }
+
+      function resolveLabel(value) {
+        try {
+          const locale = ctx.get ? ctx.get('locale') : undefined
+          if (locale && typeof locale.resolveText === 'function') {
+            const text = locale.resolveText(value)
+            if (typeof text === 'string' && text !== '') return text
+          }
+        } catch {
+          /* locale service unavailable */
+        }
+        return resolveLocalized(value)
+      }
+
+      function openModelsSettings() {
+        try {
+          const navigation = ctx.get ? ctx.get('settingsNavigation') : undefined
+          if (navigation && typeof navigation.open === 'function') {
+            navigation.open({ section: 'models' })
+            return
+          }
+        } catch (error) {
+          console.warn('[kbar] settings navigation unavailable', error)
+        }
+        if (ctx.shortcuts && typeof ctx.shortcuts.invoke === 'function') {
+          ctx.shortcuts.invoke('settings.open', { modal: null, target: lastFocus })
+        }
+      }
+
+      function auxiliaryItems() {
+        const items = []
+        const directories = ctx.get ? ctx.get('modelDirectories') : undefined
+        let catalog
+        try {
+          catalog =
+            directories && directories.catalogState && typeof directories.catalogState.getSnapshot === 'function'
+              ? directories.catalogState.getSnapshot()
+              : undefined
+        } catch {
+          catalog = undefined
+        }
+        const slots =
+          catalog && catalog.value && Array.isArray(catalog.value.auxiliarySlots) ? catalog.value.auxiliarySlots : []
+        for (const slot of slots) {
+          if (!slot || typeof slot.id !== 'string') continue
+          const label = resolveLabel(slot.label) || slot.id
+          const rowId = typeof slot.rowId === 'string' ? slot.rowId : undefined
+          const owner =
+            rowId === undefined
+              ? undefined
+              : (plugins || []).find((plugin) => Array.isArray(plugin.rowIds) && plugin.rowIds.includes(rowId))
+          items.push({
+            kind: 'auxiliary',
+            id: 'auxiliary:' + slot.id,
+            title: TEXT.auxiliaryPrefix + label,
+            scoreTitle: label,
+            secondary: TEXT.auxiliaryTaskHint,
+            keywords:
+              '辅助模型 auxiliary model 设置 ' +
+              label +
+              ' ' +
+              String(slot.id || '') +
+              ' ' +
+              String(slot.settingsNs || ''),
+            rankBias: -45,
+            updatedAt: 0,
+            run: () => {
+              if (rowId !== undefined) {
+                if (owner) ctx.pluginNavigation.openBundle(owner.name)
+                else {
+                  return loadPlugins(true).then(() => {
+                    const fresh = (plugins || []).find(
+                      (plugin) => Array.isArray(plugin.rowIds) && plugin.rowIds.includes(rowId),
+                    )
+                    if (fresh) return ctx.pluginNavigation.openBundle(fresh.name)
+                    console.warn('[kbar] no bundle declares auxiliary task row ' + rowId)
+                    if (typeof ctx.pluginNavigation.openList === 'function') ctx.pluginNavigation.openList()
+                    return undefined
+                  })
+                }
+                return undefined
+              }
+              if (typeof ctx.pluginNavigation.openItem === 'function') {
+                ctx.pluginNavigation.openItem('auxiliary-model:' + slot.id)
+              } else {
+                ctx.pluginNavigation.openBundle('@deepseek-ai/dsh-auxiliary-model')
+              }
+            },
+          })
+        }
+        return items
+      }
+
+      function contentItems() {
+        if (!Array.isArray(contentHits) || contentHits.length === 0) return []
+        let byId = {}
+        try {
+          byId = ctx.sessions.list.getSnapshot().byId || {}
+        } catch {
+          byId = {}
+        }
+        const archived = workspaceState().archivedSessionIds
+        const items = []
+        const seen = new Set()
+        for (let rank = 0; rank < contentHits.length; rank++) {
+          const hit = contentHits[rank]
+          if (!hit || typeof hit.sessionId !== 'string' || seen.has(hit.sessionId)) continue
+          if (archived.has(hit.sessionId)) continue
+          seen.add(hit.sessionId)
+          const row = byId[hit.sessionId]
+          const title = String(hit.title || (row && row.title) || '').trim() || hit.sessionId.slice(0, 8)
+          items.push({
+            kind: 'content',
+            id: 'content:' + hit.sessionId,
+            sessionId: hit.sessionId,
+            title,
+            secondary: '',
+            snippet: typeof hit.snippet === 'string' ? hit.snippet : '',
+            field: hit.field,
+            highlights: Array.isArray(hit.highlights) ? hit.highlights : [],
+            contentRank: rank,
+            keywords: '',
+            updatedAt: Number(row && row.updatedAt) || 0,
+            run: () => ctx.uiWorkspace.openSession(hit.sessionId),
+          })
+        }
         return items
       }
 
@@ -211,6 +538,17 @@ window.__ModuleLoader__.load({
             keywords: 'plugins plugin manager 插件 管理 市场',
             updatedAt: 0,
             run: () => ctx.layout.selectPanel('plugins'),
+          },
+          {
+            kind: 'action',
+            id: 'action:auxiliary-models',
+            title: TEXT.auxiliaryShared,
+            scoreTitle: TEXT.auxiliaryShared.slice(TEXT.auxiliaryPrefix.length),
+            secondary: TEXT.auxiliarySharedHint,
+            keywords: '辅助模型 auxiliary model 设置 标题 翻译 时间线 自动审查 settings models',
+            rankBias: -45,
+            updatedAt: 0,
+            run: () => openModelsSettings(),
           },
         ]
       }
@@ -344,6 +682,128 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function loadAuxiliary() {
+        const directories = ctx.get ? ctx.get('modelDirectories') : undefined
+        if (directories && typeof directories.readCatalog === 'function') {
+          try {
+            await directories.readCatalog()
+          } catch {
+            /* model catalog unavailable */
+          }
+        }
+        if (state.open) refreshRows()
+      }
+
+      const SEARCH_DEBOUNCE_MS = 150
+      const SEARCH_QUERY_MAX = 500
+      const SEARCH_RETRY_MAX_MS = 30000
+
+      function normalizeSearchQuery(value) {
+        const text = String(value || '').replace(/\0/g, '')
+        if (text.length <= SEARCH_QUERY_MAX) return text
+        let end = SEARCH_QUERY_MAX
+        const last = text.charCodeAt(end - 1)
+        const next = text.charCodeAt(end)
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--
+        return text.slice(0, end)
+      }
+
+      function stopSearch() {
+        if (searchTimer !== null) {
+          clearTimeout(searchTimer)
+          searchTimer = null
+        }
+        if (searchController !== null) {
+          const controller = searchController
+          searchController = null
+          try {
+            controller.abort()
+          } catch {
+            /* ignore */
+          }
+        }
+        searchGeneration += 1
+        searchLoading = false
+        searchIndexing = false
+        searchMore = false
+      }
+
+      function scheduleSearch(value) {
+        stopSearch()
+        searchRetryDelay = 2000
+        contentHits = []
+        const raw = String(value || '')
+        const query = normalizeSearchQuery(raw).trim()
+        const canSearch = ctx.sessions && typeof ctx.sessions.searchStream === 'function'
+        if (query === '' || raw.trim().startsWith('/') || !canSearch) {
+          if (state.open) refreshRows()
+          return
+        }
+        const generation = searchGeneration
+        searchTimer = setTimeout(() => {
+          searchTimer = null
+          runContentSearch(query, generation, false)
+        }, SEARCH_DEBOUNCE_MS)
+        if (state.open) refreshRows()
+      }
+
+      async function runContentSearch(query, generation, continuation) {
+        if (generation !== searchGeneration) return
+        const controller = new AbortController()
+        searchController = controller
+        searchIndexing = false
+        searchMore = false
+        searchLoading = true
+        if (state.open) refreshRows()
+        let doneFrame = null
+        try {
+          const request = { query, archived: 'exclude' }
+          if (continuation) request.continuation = true
+          const frames = ctx.sessions.searchStream(request, controller.signal)
+          for await (const frame of frames) {
+            if (generation !== searchGeneration || controller.signal.aborted) return
+            if (!frame || typeof frame !== 'object') continue
+            if (frame.type === 'matches' && Array.isArray(frame.items)) {
+              const known = new Set(contentHits.map((hit) => hit && hit.sessionId))
+              for (const item of frame.items) {
+                if (!item || typeof item.sessionId !== 'string' || known.has(item.sessionId)) continue
+                known.add(item.sessionId)
+                contentHits.push(item)
+              }
+              if (state.open) refreshRows()
+            } else if (frame.type === 'done') {
+              doneFrame = frame
+            }
+          }
+        } catch (error) {
+          if (generation !== searchGeneration) return
+          if (!controller.signal.aborted) console.warn('[kbar] session content search failed', error)
+        }
+        if (generation !== searchGeneration) return
+        if (searchController === controller) searchController = null
+        const retryNeeded =
+          doneFrame !== null &&
+          doneFrame.complete === false &&
+          doneFrame.available !== false &&
+          doneFrame.progress !== undefined &&
+          doneFrame.progress.state === 'indexing' &&
+          !controller.signal.aborted &&
+          state.open
+        searchLoading = false
+        searchIndexing = retryNeeded
+        searchMore = doneFrame !== null && doneFrame.hasMore === true
+        if (state.open) refreshRows()
+        if (retryNeeded) {
+          const delay = searchRetryDelay
+          searchRetryDelay = Math.min(searchRetryDelay * 2, SEARCH_RETRY_MAX_MS)
+          searchTimer = setTimeout(() => {
+            searchTimer = null
+            if (generation !== searchGeneration || !state.open) return
+            runContentSearch(query, generation, true)
+          }, delay)
+        }
+      }
+
       let loadedMarker = null
 
       function currentCwd() {
@@ -387,57 +847,67 @@ window.__ModuleLoader__.load({
           })
       }
 
-      async function loadPlugins(force = false) {
+      let loadingPromise = null
+
+      function loadPlugins(force = false) {
         const cwd = currentCwd()
         const sessionId = currentSessionId()
         const marker = (cwd || '') + '|' + (sessionId || '')
-        if (loading) return
-        if (!force && plugins !== null && loadedMarker === marker) return
+        if (!force && plugins !== null && loadedMarker === marker) return Promise.resolve()
+        if (loadingPromise !== null) return loadingPromise
         loading = true
-        try {
-          const params = []
-          if (cwd) params.push('cwd=' + encodeURIComponent(cwd))
-          if (sessionId) params.push('sessionId=' + encodeURIComponent(sessionId))
-          const suffix = params.length ? '?' + params.join('&') : ''
-          const payload = await fetchJson('/api/kbar/catalog' + suffix, { timeoutMs: 20000 })
-          if (payload && payload.ok) {
-            if (Array.isArray(payload.plugins)) {
-              plugins = payload.plugins
-                .filter((bundle) => bundle && typeof bundle.name === 'string')
-                .map((bundle) => ({
-                  kind: 'plugin',
-                  id: 'plugin:' + bundle.name,
-                  title: String(bundle.title || bundle.name),
-                  secondary: [bundle.version ? 'v' + bundle.version : '', clipText(bundle.description, 60)]
-                    .filter(Boolean)
-                    .join(' · '),
-                  keywords: String(bundle.name) + ' ' + String(bundle.description || '') + ' 插件 plugin',
-                  updatedAt: 0,
-                  run: () => ctx.pluginNavigation.openBundle(bundle.name),
-                }))
+        loadingPromise = (async () => {
+          try {
+            const params = []
+            if (cwd) params.push('cwd=' + encodeURIComponent(cwd))
+            if (sessionId) params.push('sessionId=' + encodeURIComponent(sessionId))
+            const suffix = params.length ? '?' + params.join('&') : ''
+            const payload = await fetchJson('/api/kbar/catalog' + suffix, { timeoutMs: 20000 })
+            if (payload && payload.ok) {
+              if (Array.isArray(payload.plugins)) {
+                plugins = payload.plugins
+                  .filter((bundle) => bundle && typeof bundle.name === 'string')
+                  .map((bundle) => ({
+                    kind: 'plugin',
+                    id: 'plugin:' + bundle.name,
+                    name: bundle.name,
+                    title: String(bundle.title || bundle.name),
+                    secondary: [bundle.version ? 'v' + bundle.version : '', clipText(bundle.description, 60)]
+                      .filter(Boolean)
+                      .join(' · '),
+                    keywords: String(bundle.name) + ' ' + String(bundle.description || '') + ' 插件 plugin',
+                    rowIds: Array.isArray(bundle.rowIds)
+                      ? bundle.rowIds.filter((rowId) => typeof rowId === 'string')
+                      : [],
+                    updatedAt: 0,
+                    run: () => ctx.pluginNavigation.openBundle(bundle.name),
+                  }))
+              }
+              if (Array.isArray(payload.skills)) {
+                skills = payload.skills
+                  .filter((skill) => skill && typeof skill.name === 'string')
+                  .map((skill) => ({
+                    kind: 'skill',
+                    id: 'skill:' + skill.name,
+                    title: '/' + skill.name,
+                    secondary: String(skill.description || skill.provider || '') + ' · 复制调用命令',
+                    keywords: String(skill.description || '') + ' ' + String(skill.provider || '') + ' 技能 skill 斜杠 slash',
+                    updatedAt: 0,
+                    run: () => copyText('/' + skill.name),
+                  }))
+              }
+              slashCommands = commandItemsFrom(payload.commands)
+              loadedMarker = marker
             }
-            if (Array.isArray(payload.skills)) {
-              skills = payload.skills
-                .filter((skill) => skill && typeof skill.name === 'string')
-                .map((skill) => ({
-                  kind: 'skill',
-                  id: 'skill:' + skill.name,
-                  title: '/' + skill.name,
-                  secondary: String(skill.description || skill.provider || '') + ' · 复制调用命令',
-                  keywords: String(skill.description || '') + ' ' + String(skill.provider || '') + ' 技能 skill 斜杠 slash',
-                  updatedAt: 0,
-                  run: () => copyText('/' + skill.name),
-                }))
-            }
-            slashCommands = commandItemsFrom(payload.commands)
-            loadedMarker = marker
+          } catch {
+            /* catalog route unavailable */
+          } finally {
+            loading = false
+            loadingPromise = null
           }
-        } catch {
-          /* catalog route unavailable */
-        } finally {
-          loading = false
-        }
-        if (state.open) refreshRows()
+          if (state.open) refreshRows()
+        })()
+        return loadingPromise
       }
 
       function compute() {
@@ -445,6 +915,9 @@ window.__ModuleLoader__.load({
         const actions = actionItems()
         const commands = commandItems()
         const sessions = sessionItems()
+        const workspaces = workspaceItems()
+        const auxiliary = auxiliaryItems()
+        const contents = contentItems()
         const recent = readRecent()
         const boost = (item) => (recent.includes(item.id) ? 15 : 0)
         const byRecent = (list) =>
@@ -459,19 +932,54 @@ window.__ModuleLoader__.load({
             .concat(byRecent(skills).slice(0, 8))
             .concat(byRecent(commands).slice(0, 6))
             .concat(byRecent(sessions).slice(0, 8))
+            .concat(byRecent(workspaces).slice(0, 6))
+            .concat(byRecent(auxiliary).slice(0, 4))
             .concat(byRecent(plugins || []).slice(0, 8))
         }
         const scored = []
         const slashOnly = query.startsWith('/')
         const pool = slashOnly
           ? slashCommands.concat(skills)
-          : actions.concat(models, slashCommands, skills, commands, sessions, plugins || [])
+          : actions.concat(
+              models,
+              slashCommands,
+              skills,
+              commands,
+              sessions,
+              workspaces,
+              auxiliary,
+              contents,
+              plugins || [],
+            )
         for (const item of pool) {
-          const value = score(query, item)
-          if (value > 0) scored.push({ item, value: value + boost(item) })
+          const content = item.kind === 'content'
+          const value = content ? 65 : score(query, item)
+          if (value > 0) {
+            scored.push({
+              item,
+              value: value + (content ? 0 : boost(item)) + (Number(item.rankBias) || 0),
+            })
+          }
         }
-        scored.sort((a, b) => b.value - a.value || b.item.updatedAt - a.item.updatedAt)
-        return scored.slice(0, 50).map((entry) => entry.item)
+        scored.sort((a, b) => {
+          if (b.value !== a.value) return b.value - a.value
+          if (a.item.kind === 'content' && b.item.kind === 'content') {
+            return (Number(a.item.contentRank) || 0) - (Number(b.item.contentRank) || 0)
+          }
+          return (Number(b.item.updatedAt) || 0) - (Number(a.item.updatedAt) || 0)
+        })
+        const rows = []
+        const seenSessions = new Set()
+        for (const entry of scored) {
+          const item = entry.item
+          if (item.kind === 'session' || item.kind === 'content') {
+            if (seenSessions.has(item.sessionId)) continue
+            seenSessions.add(item.sessionId)
+          }
+          rows.push(item)
+          if (rows.length >= 50) break
+        }
+        return rows
       }
 
       function set(patch) {
@@ -482,7 +990,13 @@ window.__ModuleLoader__.load({
       function refreshRows() {
         if (!state.open) return
         const rows = compute()
-        set({ rows, index: Math.min(state.index, Math.max(0, rows.length - 1)) })
+        set({
+          rows,
+          index: Math.min(state.index, Math.max(0, rows.length - 1)),
+          searching: searchLoading,
+          indexing: searchIndexing,
+          more: searchMore,
+        })
       }
 
       return {
@@ -491,19 +1005,24 @@ window.__ModuleLoader__.load({
         loadPlugins,
         open() {
           if (state.open) return
+          stopSearch()
+          contentHits = []
           try {
             lastFocus = document.activeElement
           } catch {
             lastFocus = null
           }
-          set({ open: true, query: '', index: 0, rows: compute() })
+          set({ open: true, query: '', index: 0, rows: compute(), searching: false, indexing: false, more: false })
           loadModels()
-          loadPlugins()
+          loadPlugins(true)
+          loadAuxiliary()
         },
         close() {
           if (!state.open || closing) return
           closing = true
-          set({ open: false, query: '', index: 0, rows: [] })
+          stopSearch()
+          contentHits = []
+          set({ open: false, query: '', index: 0, rows: [], searching: false, indexing: false, more: false })
           closing = false
           if (lastFocus && typeof lastFocus.focus === 'function') {
             try {
@@ -523,6 +1042,7 @@ window.__ModuleLoader__.load({
           const rows = compute()
           state = Object.assign({}, state, { rows, index: 0 })
           emit()
+          scheduleSearch(value)
         },
         setIndex(index) {
           const max = state.rows.length - 1
@@ -657,6 +1177,14 @@ window.__ModuleLoader__.load({
         textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
       },
+      fieldTag: {
+        fontWeight: 500,
+      },
+      mark: {
+        background: 'transparent',
+        color: 'var(--dsw-alias-brand-primary, inherit)',
+        fontWeight: 600,
+      },
       badge: {
         flex: 'none',
         fontSize: 11,
@@ -767,7 +1295,13 @@ window.__ModuleLoader__.load({
 
       if (!state.open) return null
       const rows = state.rows
-      const results = TEXT.results.replace('{n}', String(rows.length))
+      const results = state.searching
+        ? TEXT.searching
+        : state.indexing
+          ? TEXT.indexing
+          : state.more
+            ? TEXT.resultsMore.replace('{n}', String(rows.length))
+            : TEXT.results.replace('{n}', String(rows.length))
 
       return h(
         'div',
@@ -830,7 +1364,11 @@ window.__ModuleLoader__.load({
             'div',
             { ref: listRef, style: styles.list, role: 'listbox' },
             rows.length === 0
-              ? h('div', { style: styles.empty }, TEXT.empty)
+              ? h(
+                  'div',
+                  { style: styles.empty },
+                  state.searching ? TEXT.searching : state.indexing ? TEXT.indexing : TEXT.empty,
+                )
               : rows.map((item, index) =>
                   h(
                     'div',
@@ -850,7 +1388,20 @@ window.__ModuleLoader__.load({
                       'div',
                       { style: styles.rowMain },
                       h('div', { style: styles.rowTitle }, item.title),
-                      item.secondary ? h('div', { style: styles.rowSecondary }, item.secondary) : null,
+                      item.snippet !== undefined
+                        ? h(
+                            'div',
+                            { style: styles.rowSecondary },
+                            h('span', { style: styles.fieldTag }, fieldLabel(item.field) + ' · '),
+                            highlightParts(item.snippet, item.highlights).map((part, partIndex) =>
+                              part.mark
+                                ? h('mark', { key: partIndex, style: styles.mark }, part.text)
+                                : part.text,
+                            ),
+                          )
+                        : item.secondary
+                          ? h('div', { style: styles.rowSecondary }, item.secondary)
+                          : null,
                     ),
                     h('span', { style: styles.badge }, kindLabel(item.kind)),
                   ),
@@ -909,6 +1460,47 @@ window.__ModuleLoader__.load({
             if (typeof off === 'function') off()
           }
         }, 'kbar: shortcut catalog')
+
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['workspaces'], (scope) => {
+            scope.effect(() => {
+              const disposers = []
+              const listen = (source) => {
+                if (source && typeof source.subscribe === 'function') {
+                  try {
+                    const off = source.subscribe(() => store.refresh())
+                    if (typeof off === 'function') disposers.push(off)
+                  } catch {
+                    /* source unavailable */
+                  }
+                }
+              }
+              if (scope.workspaces) {
+                listen(scope.workspaces.list)
+                listen(scope.workspaces.environments)
+              }
+              return () => {
+                for (const dispose of disposers) {
+                  try {
+                    dispose()
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              }
+            }, 'kbar: workspace catalog')
+          })
+          ctx.inject(['modelDirectories'], (scope) => {
+            scope.effect(() => {
+              const source = scope.modelDirectories && scope.modelDirectories.catalogState
+              if (!source || typeof source.subscribe !== 'function') return () => {}
+              const off = source.subscribe(() => store.refresh())
+              return () => {
+                if (typeof off === 'function') off()
+              }
+            }, 'kbar: auxiliary catalog')
+          })
+        }
 
         ctx.effect(() => {
           try {

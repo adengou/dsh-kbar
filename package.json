@@ -1,7 +1,7 @@
 {
   "name": "dsh-kbar",
-  "version": "0.7.1",
-  "description": "Command palette for DeepSeek Harness (DSH): Ctrl+Shift+P searches sessions, models, plugins, skills and slash commands.",
+  "version": "0.8.0",
+  "description": "Command palette for DeepSeek Harness (DSH): Ctrl+Shift+P searches session content, models, plugins, skills, workspaces and slash commands.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -29,7 +29,9 @@
     "command-palette",
     "quick-open",
     "launcher",
-    "search"
+    "search",
+    "full-text-search",
+    "workspace"
   ],
   "license": "MIT",
   "scripts": {
@@ -37,7 +39,7 @@
   },
   "engines": {
     "node": ">=20.12",
-    "dsh": ">=0.2.1"
+    "dsh": ">=0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {

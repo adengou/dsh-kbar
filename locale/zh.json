@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "KBar 命令面板",
-    "description": "按 Ctrl+Shift+P 打开，搜索会话、模型、插件、技能和快捷键命令，回车执行。",
+    "description": "按 Ctrl+Shift+P 打开，全文搜索会话正文，并搜索模型、插件、技能、工作区和快捷键命令，回车执行。",
     "detail": "docs/DETAIL.md"
   }
 }

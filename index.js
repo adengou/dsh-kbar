@@ -55,6 +55,11 @@ export function apply(ctx) {
             title,
             enabled: bundle.enabled === true,
             installed: bundle.installed === true,
+            rowIds: Array.isArray(bundle.rows)
+              ? bundle.rows
+                  .filter((row) => row && typeof row.rowId === 'string')
+                  .map((row) => row.rowId)
+              : [],
           }
         })
 

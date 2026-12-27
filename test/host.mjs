@@ -5,7 +5,15 @@ import { apply } from '../index.js'
 
 const calls = { executed: [] }
 const bundles = [
-  { name: 'dsh-kbar', version: '0.6.1', description: 'palette', enabled: true, installed: true, meta: { title: 'KBar' } },
+  {
+    name: 'dsh-kbar',
+    version: '0.6.1',
+    description: 'palette',
+    enabled: true,
+    installed: true,
+    meta: { title: 'KBar' },
+    rows: [{ rowId: 'kbar', moduleName: 'dsh-kbar' }, { rowId: 'extra-row', moduleName: 'x' }, null],
+  },
   { version: '0.0.0' },
 ]
 const agents = { get: (id) => (id === 'session-1' ? { id: 'session-1' } : undefined) }
@@ -86,6 +94,11 @@ assert.equal(catalog.json.plugins.length, 1)
 assert.equal(catalog.json.plugins[0].name, 'dsh-kbar')
 assert.equal(catalog.json.plugins[0].title, 'KBar')
 assert.equal(catalog.json.plugins[0].enabled, true)
+assert.deepEqual(catalog.json.plugins[0].rowIds, ['kbar', 'extra-row'])
+assert.deepEqual(
+  (await call('/api/kbar/catalog?cwd=C%3A%5Cwork', makeRequest('/api/kbar/catalog?cwd=C%3A%5Cwork'))).json.plugins,
+  catalog.json.plugins,
+)
 assert.equal(catalog.json.skills[0].name, 'office')
 assert.equal(catalog.json.commands.length, 2)
 assert.equal(catalog.json.commands[1].input.hint, '<message>')

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "KBar command palette",
-    "description": "Opens with Ctrl+Shift+P. Search sessions, models, plugins, skills and shortcut commands, then press Enter.",
+    "description": "Opens with Ctrl+Shift+P. Search session content, models, plugins, skills, workspaces and shortcut commands, then press Enter.",
     "detail": "docs/DETAIL.md"
   }
 }
