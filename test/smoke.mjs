@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const code = readFileSync(join(root, 'client.js'), 'utf8')
+const pkgVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 
 const clipboard = []
 const win = {
@@ -285,6 +286,7 @@ assert.ok(calls.slots.some((slot) => slot.name === 'shell.overlay'), 'overlay sl
 assert.ok(calls.slots.some((slot) => slot.name === 'sidebar.footer.action'), 'sidebar action registered')
 
 const store = calls.slots.find((slot) => slot.name === 'shell.overlay').inject().kbar
+assert.equal(store.getSnapshot().version, pkgVersion, 'palette version matches package.json')
 calls.shortcut.resolve({}).run()
 
 const wait = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))

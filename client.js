@@ -2,6 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-kbar',
   factory(require) {
+    const VERSION = '0.8.1'
     const React = require('react')
     const { useEffect, useRef, useSyncExternalStore } = React
     const h = React.createElement
@@ -247,7 +248,16 @@ window.__ModuleLoader__.load({
     }
 
     function createStore(ctx) {
-      let state = { open: false, query: '', index: 0, rows: [], searching: false, indexing: false, more: false }
+      let state = {
+        open: false,
+        query: '',
+        index: 0,
+        rows: [],
+        searching: false,
+        indexing: false,
+        more: false,
+        version: VERSION,
+      }
       let models = []
       let plugins = null
       let slashCommands = []
@@ -1208,6 +1218,10 @@ window.__ModuleLoader__.load({
       count: {
         marginLeft: 'auto',
       },
+      version: {
+        flex: 'none',
+        opacity: 0.75,
+      },
       sidebarAction: {
         display: 'flex',
         alignItems: 'center',
@@ -1414,6 +1428,7 @@ window.__ModuleLoader__.load({
             h('span', null, TEXT.hintRun),
             h('span', null, TEXT.hintClose),
             h('span', { style: styles.count }, results),
+            h('span', { style: styles.version, title: 'dsh-kbar ' + state.version }, 'v' + state.version),
           ),
         ),
       )
